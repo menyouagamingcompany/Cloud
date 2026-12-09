@@ -8,13 +8,13 @@ import { ProviderConfig, Env } from '../types';
 export function createProvider(config: ProviderConfig, env: Env): AIProvider {
   switch (config.provider) {
     case 'anthropic':
-      return new AnthropicProvider(config.model);
+      return new AnthropicProvider(config.model, undefined, config);
 
     case 'anthropic-compatible':
       if (!config.baseUrl) {
         throw new Error('baseUrl is required for anthropic-compatible provider');
       }
-      return new AnthropicProvider(config.model, config.baseUrl);
+      return new AnthropicProvider(config.model, config.baseUrl, config);
 
     case 'google':
       return new GoogleProvider(config.model, undefined, config.grounding);

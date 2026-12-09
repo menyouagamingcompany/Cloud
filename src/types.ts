@@ -81,6 +81,8 @@ export interface OpenAIChatResponse {
     prompt_tokens: number;
     completion_tokens: number;
     total_tokens: number;
+    /** OpenAI-style breakdown; cached_tokens is Anthropic's cache_read_input_tokens */
+    prompt_tokens_details?: { cached_tokens: number };
   };
 }
 
@@ -114,6 +116,24 @@ export interface ProviderConfig {
   baseUrl?: string;
   /** Enable Google Search grounding (Google provider only) */
   grounding?: boolean;
+
+  // ---- Anthropic provider options (anthropic / anthropic-compatible only) ----
+  /**
+   * Prompt caching: a cache breakpoint on the system prompt plus automatic
+   * caching of the growing conversation, so each turn re-reads the prior
+   * prefix at the cache-read price instead of paying full input price.
+   */
+  cache?: boolean;
+  /** Cache lifetime. "5m" (default) is cheaper when replies come under 5 minutes apart; "1h" survives longer pauses at 2x the write price. */
+  cacheTtl?: '5m' | '1h';
+  /** Pass the client's temperature / top_p through. Off by default: current Claude models reject them with a 400. */
+  sampling?: boolean;
+  /** Write thinking blocks into the reply text as [thinking] ... [/thinking]. Off by default. */
+  showThinking?: boolean;
+  /** Reasoning effort for models that take output_config.effort. */
+  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  /** Server-side refusal fallback: a safety-classifier refusal is re-run on a fallback model inside the same call. */
+  fallbacks?: boolean;
 }
 
 export interface RouteConfig {

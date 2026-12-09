@@ -1,19 +1,80 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { BaseProvider } from './base';
 import { AnthropicRequest } from '../anthropic-types';
-import { OpenAIChatRequest, ProviderResponse, OpenAIMessage, ToolCall } from '../types';
-import { createOpenAIResponse, StreamSession } from '../utils/response-mapper';
+import {
+  OpenAIChatRequest,
+  OpenAIChatResponse,
+  ProviderResponse,
+  OpenAIMessage,
+  ProviderConfig,
+  ToolCall,
+} from '../types';
+import { createOpenAIResponse, FinishReason, StreamSession } from '../utils/response-mapper';
+
+type AnthropicOptions = Pick<
+  ProviderConfig,
+  'cache' | 'cacheTtl' | 'sampling' | 'showThinking' | 'effort' | 'fallbacks'
+>;
+
+const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+
+function mapStopReason(stopReason: string | null | undefined, hasToolCalls: boolean): FinishReason {
+  if (hasToolCalls || stopReason === 'tool_use') return 'tool_calls';
+  if (stopReason === 'max_tokens') return 'length';
+  if (stopReason === 'refusal') return 'content_filter';
+  return 'stop';
+}
 
 export class AnthropicProvider extends BaseProvider {
+  private options: AnthropicOptions;
+
+  constructor(model: string, baseUrl?: string, options: AnthropicOptions = {}) {
+    super(model, baseUrl);
+    this.options = options;
+  }
+
+  private createClient(apiKey: string): Anthropic {
+    // Retries are owned by the outer TokenManager/Router rotation — disable
+    // the SDK's built-in retry to avoid request amplification (3x per key).
+    const clientOpts: Record<string, unknown> = { apiKey, maxRetries: 0 };
+    if (this.baseUrl) {
+      clientOpts.baseURL = this.baseUrl;
+    }
+    if (this.options.fallbacks) {
+      clientOpts.defaultHeaders = { 'anthropic-beta': FALLBACK_BETA };
+    }
+    return new Anthropic(clientOpts);
+  }
+
+  private cacheControl(): Record<string, string> {
+    return this.options.cacheTtl === '1h'
+      ? { type: 'ephemeral', ttl: '1h' }
+      : { type: 'ephemeral' };
+  }
+
+  /** Convert Anthropic usage to OpenAI usage; cached tokens are reported separately. */
+  private openAIUsage(raw: unknown): OpenAIChatResponse['usage'] {
+    const u = (raw || {}) as Record<string, unknown>;
+    const input = Number(u.input_tokens) || 0;
+    const output = Number(u.output_tokens) || 0;
+    const cacheRead = Number(u.cache_read_input_tokens) || 0;
+    const cacheWrite = Number(u.cache_creation_input_tokens) || 0;
+    if (this.options.cache) {
+      console.log(
+        `[AnthropicProvider] usage model=${this.model} input=${input} cache_read=${cacheRead} cache_write=${cacheWrite} output=${output}`
+      );
+    }
+    return {
+      prompt_tokens: input + cacheRead + cacheWrite,
+      completion_tokens: output,
+      total_tokens: input + cacheRead + cacheWrite + output,
+      prompt_tokens_details: { cached_tokens: cacheRead },
+    };
+  }
+
   async chat(request: OpenAIChatRequest, apiKey: string): Promise<ProviderResponse> {
     try {
-      // Retries are owned by the outer TokenManager/Router rotation — disable
-      // the SDK's built-in retry to avoid request amplification (3x per key).
-      const clientOpts: Record<string, unknown> = { apiKey, maxRetries: 0 };
-      if (this.baseUrl) {
-        clientOpts.baseURL = this.baseUrl;
-      }
-      const client = new Anthropic(clientOpts);
+      const client = this.createClient(apiKey);
 
       const { system, messages } = this.convertMessages(request.messages);
 
@@ -28,13 +89,40 @@ export class AnthropicProvider extends BaseProvider {
         model: this.model,
         messages,
         max_tokens: request.max_tokens ?? 4096,
-        temperature: request.temperature,
-        top_p: request.top_p,
         stream: request.stream || false,
       };
 
+      // Current Claude models (Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable, Mythos,
+      // Opus 5 / 4.8 / 4.7, Sonnet 5) reject temperature and top_p with a 400,
+      // and OpenAI-format clients such as JanitorAI always send them. They are
+      // dropped unless the route sets "sampling": true.
+      if (this.options.sampling) {
+        if (request.temperature !== undefined) params.temperature = request.temperature;
+        if (request.top_p !== undefined) params.top_p = request.top_p;
+      }
+
       if (system) {
-        params.system = system;
+        // With caching on, the system prompt (the stable prefix: character card,
+        // persona, scenario) carries an explicit cache breakpoint.
+        params.system = this.options.cache
+          ? [{ type: 'text', text: system, cache_control: this.cacheControl() }]
+          : system;
+      }
+
+      if (this.options.cache) {
+        // Top-level automatic caching moves a second breakpoint forward as the
+        // conversation grows, so each turn re-reads everything before it.
+        // Minimum cacheable prefix is 512 tokens on current models; shorter
+        // prompts silently don't cache (cache_creation_input_tokens stays 0).
+        params.cache_control = this.cacheControl();
+      }
+
+      if (this.options.effort) {
+        params.output_config = { effort: this.options.effort };
+      }
+
+      if (this.options.fallbacks) {
+        params.fallbacks = 'default';
       }
 
       if (tools && tools.length > 0) {
@@ -132,6 +220,9 @@ export class AnthropicProvider extends BaseProvider {
       const block = rawBlock as unknown as Record<string, unknown>;
       const blockType = block.type as string;
       if (blockType === 'thinking' || blockType === 'redacted_thinking') {
+        // OpenAI format has no thinking channel; only write it into the
+        // reply text when the route asks for it.
+        if (!this.options.showThinking) continue;
         const label = blockType === 'thinking' ? 'thinking' : 'redacted_thinking';
         const thinkingText = typeof block.thinking === 'string' ? block.thinking : '';
         const dataText = typeof block.data === 'string' ? block.data : '';
@@ -151,20 +242,12 @@ export class AnthropicProvider extends BaseProvider {
       }
     }
 
-    const finishReason =
-      response.stop_reason === 'tool_use'
-        ? 'tool_calls'
-        : response.stop_reason === 'max_tokens'
-          ? 'length'
-          : 'stop';
+    const finishReason = mapStopReason(
+      response.stop_reason,
+      Boolean(toolCalls && toolCalls.length > 0)
+    );
 
-    const usage = response.usage
-      ? {
-          prompt_tokens: response.usage.input_tokens,
-          completion_tokens: response.usage.output_tokens,
-          total_tokens: response.usage.input_tokens + response.usage.output_tokens,
-        }
-      : undefined;
+    const usage = response.usage ? this.openAIUsage(response.usage) : undefined;
 
     return {
       success: true,
@@ -197,11 +280,16 @@ export class AnthropicProvider extends BaseProvider {
         let hasToolCalls = false;
         // Anthropic reports the real stop reason in message_delta before message_stop
         let stopReason: string | null = null;
+        // Usage arrives in two parts: input and cache counts on message_start,
+        // output tokens on message_delta.
+        let usage: Record<string, unknown> = {};
 
         for await (const rawEvent of stream) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const event = rawEvent as any;
-          if (event.type === 'content_block_start') {
+          if (event.type === 'message_start') {
+            usage = { ...(event.message?.usage || {}) };
+          } else if (event.type === 'content_block_start') {
             if (event.content_block.type === 'tool_use') {
               toolCallIndex++;
               hasToolCalls = true;
@@ -217,7 +305,9 @@ export class AnthropicProvider extends BaseProvider {
               event.content_block.type === 'thinking' ||
               event.content_block.type === 'redacted_thinking'
             ) {
-              await writer.write(session.textChunk('\n[thinking]\n'));
+              if (this.options.showThinking) {
+                await writer.write(session.textChunk('\n[thinking]\n'));
+              }
             }
           } else if (event.type === 'content_block_delta') {
             if (event.delta.type === 'text_delta') {
@@ -231,24 +321,26 @@ export class AnthropicProvider extends BaseProvider {
               }
             } else if (event.delta.type === 'thinking_delta') {
               const thinking = event.delta.thinking;
-              if (typeof thinking === 'string') {
+              if (this.options.showThinking && typeof thinking === 'string') {
                 await writer.write(session.textChunk(thinking));
               }
             } else if (event.delta.type === 'signature_delta') {
               // Signature delta — end thinking block
-              await writer.write(session.textChunk('\n[/thinking]\n'));
+              if (this.options.showThinking) {
+                await writer.write(session.textChunk('\n[/thinking]\n'));
+              }
             }
           } else if (event.type === 'message_delta') {
             const deltaStopReason = event.delta?.stop_reason;
             if (typeof deltaStopReason === 'string') {
               stopReason = deltaStopReason;
             }
+            if (event.usage) {
+              usage = { ...usage, ...event.usage };
+            }
           } else if (event.type === 'message_stop') {
-            const reason = hasToolCalls
-              ? 'tool_calls'
-              : stopReason === 'max_tokens'
-                ? 'length'
-                : 'stop';
+            const reason = mapStopReason(stopReason, hasToolCalls);
+            this.openAIUsage(usage);
             await writer.write(session.finishChunk(reason));
             await writer.write(session.done());
           }

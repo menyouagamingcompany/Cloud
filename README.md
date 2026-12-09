@@ -158,6 +158,56 @@ print(response.choices[0].message.content)
 
 ---
 
+## 🎭 JanitorAI with your Anthropic key and prompt caching
+
+This copy adds Anthropic-only route options so a roleplay site that speaks the OpenAI
+format can use Claude with prompt caching. The committed `routes.json` is already set up:
+
+```json
+{
+  "claude": [
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "apiKeys": ["ANTHROPIC_KEY_1"],
+      "cache": true,
+      "cacheTtl": "1h",
+      "fallbacks": true
+    }
+  ]
+}
+```
+
+In JanitorAI's API settings choose the custom / proxy option and enter:
+
+*   **Proxy URL:** `https://ai-proxy.YOUR-USERNAME.workers.dev/v1`
+*   **API Key:** your `PROXY_AUTH_TOKEN` (never your Anthropic key; that one lives only in
+    the Worker secret `ANTHROPIC_KEY_1`)
+*   **Model:** `claude` (the route name above)
+
+Route options for `anthropic` providers:
+
+| Option | Default | What it does |
+|---|---|---|
+| `cache` | off | Puts a cache breakpoint on the system prompt (character card, persona, scenario) and automatic caching on the growing chat, so every turn re-reads the earlier prefix at the cache-read price (about 5% to 10% of input price) instead of full price. Needs at least 512 tokens of prefix on current models. |
+| `cacheTtl` | `5m` | `1h` keeps the cache alive through longer pauses between replies, at twice the write price for the newly added part of each turn. `5m` is cheaper when replies come less than five minutes apart. |
+| `sampling` | off | Passes the app's `temperature` and `top_p` through. Current Claude models (Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable, Mythos, Opus 5, Sonnet 5, Opus 4.7 and 4.8) reject them with a 400, so leave this off for them. The JanitorAI sliders then have no effect. |
+| `showThinking` | off | Writes the model's thinking into the reply text between `[thinking]` markers. Leave off for roleplay. |
+| `effort` | model default | `low`, `medium`, `high`, `xhigh` or `max`. Opus 5.5 defaults to `medium`. |
+| `fallbacks` | off | Server-side refusal fallback: if the safety classifier declines, the API re-runs the request on a fallback model inside the same call. A refusal that still stands comes back as `finish_reason: "content_filter"`. |
+
+**Checking that caching works:** the Worker log prints one line per reply, for example
+`usage model=claude-opus-5-5 input=120 cache_read=18400 cache_write=610 output=380`. From
+the second message of a chat on, `cache_read` should be most of the prompt and
+`cache_write` small. See it with `wrangler tail` or the Workers dashboard logs, and in the
+Anthropic Console usage page as cache read tokens. A non-streaming reply also carries
+`usage.prompt_tokens_details.cached_tokens`.
+
+If `cache_read` stays at 0: the prefix is under 512 tokens, or the app changes something
+early in the prompt every turn (a timestamp, a shuffled example), which invalidates it.
+
+---
+
 ## 🐘 Anthropic API Format Support
 
 Your proxy also supports the **Anthropic Messages API format**! This means you can use `@anthropic-ai/sdk` or any tool that speaks Anthropic's native API.

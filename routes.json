@@ -1,24 +1,12 @@
 {
-  "fast": [
-    {
-      "provider": "google",
-      "model": "gemini-2.0-flash-exp",
-      "apiKeys": ["GOOGLE_KEY_1"]
-    }
-  ],
-  "deep-think": [
+  "claude": [
     {
       "provider": "anthropic",
-      "model": "claude-opus-4-20250514",
-      "apiKeys": ["ANTHROPIC_KEY_1", "ANTHROPIC_KEY_2"]
-    }
-  ],
-  "nvidia": [
-    {
-      "provider": "openai-compatible",
-      "baseUrl": "https://integrate.api.nvidia.com/v1",
-      "model": "nvidia/llama-3.1-nemotron-70b-instruct",
-      "apiKeys": ["NVIDIA_KEY_1"]
+      "model": "claude-opus-5-5",
+      "apiKeys": ["ANTHROPIC_KEY_1"],
+      "cache": true,
+      "cacheTtl": "1h",
+      "fallbacks": true
     }
   ]
 }

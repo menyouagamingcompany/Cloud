@@ -9,10 +9,12 @@ export function generateId(length: number = 29): string {
   return result;
 }
 
+export type FinishReason = 'stop' | 'length' | 'tool_calls' | 'content_filter';
+
 export function createOpenAIResponse(
   content: string,
   model: string,
-  finishReason: 'stop' | 'length' | 'tool_calls' = 'stop',
+  finishReason: FinishReason = 'stop',
   toolCalls?: ToolCall[],
   usage?: OpenAIChatResponse['usage']
 ): OpenAIChatResponse {
@@ -64,10 +66,7 @@ export class StreamSession {
   }
 
   /** Encode a delta into an SSE data line */
-  chunk(
-    delta: StreamDelta,
-    finishReason: 'stop' | 'length' | 'tool_calls' | null = null
-  ): Uint8Array {
+  chunk(delta: StreamDelta, finishReason: FinishReason | null = null): Uint8Array {
     const payload = {
       id: this.id,
       object: 'chat.completion.chunk',
@@ -124,7 +123,7 @@ export class StreamSession {
   }
 
   /** Final chunk with finish_reason */
-  finishChunk(reason: 'stop' | 'tool_calls' | 'length' = 'stop'): Uint8Array {
+  finishChunk(reason: FinishReason = 'stop'): Uint8Array {
     return this.chunk({}, reason);
   }
 
