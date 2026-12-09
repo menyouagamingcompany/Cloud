@@ -1,0 +1,30 @@
+# Development environment variables
+# Copy this file to .dev.vars and fill in your actual keys
+
+# Proxy authentication token
+PROXY_AUTH_TOKEN=your-secret-proxy-token-here
+
+# Anthropic API Keys
+ANTHROPIC_KEY_1=sk-ant-...
+ANTHROPIC_KEY_2=sk-ant-...
+
+# Google AI API Keys
+GOOGLE_KEY_1=AIza...
+
+# OpenAI API Keys
+OPENAI_KEY_1=sk-...
+
+# NVIDIA API Keys (or other OpenAI-compatible services)
+NVIDIA_KEY_1=nvapi-...
+NVIDIA_KEY_2=nvapi-...
+
+# DeepSeek API Keys (OpenAI-compatible)
+DEEPSEEK_KEY=sk-...
+
+# TokenHub API Keys (Anthropic-compatible)
+THOENHUB_KEY=th-...
+
+# Add more keys as needed, based on the `apiKeys` names used in routes.json
+
+# Optional: overrides the bundled routes.json at runtime
+# ROUTES_CONFIG={"test":[{"provider":"google","model":"gemini-2.0-flash-exp","apiKeys":["GOOGLE_KEY_1"]}]}
